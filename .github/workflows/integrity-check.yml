@@ -1,0 +1,72 @@
+name: integrity-check
+
+# 配信専用リポの検査。計算のテストは正本の側で行うので、ここでは
+# 「誰の名義のコミットか」「入れてはいけない文字列・ファイルが無いか」だけを見る。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    name: 署名監査 × 秘密混入検査
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # 署名監査でコミット範囲を辿るため
+
+      - name: 署名監査（その PR・push で加わったコミットの author/committer）
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          ALLOW='license@civicrulelab\.jp|@users\.noreply\.github\.com|^noreply@github\.com$'
+          ZERO='0000000000000000000000000000000000000000'
+          if [ -z "${BASE:-}" ] || [ "${BASE}" = "${ZERO}" ]; then
+            RANGE="-1 ${HEAD_SHA}"
+          else
+            RANGE="${BASE}..${HEAD_SHA}"
+          fi
+          echo "検査範囲: ${RANGE}"
+          echo "対象コミット数: $(git log --format='%h' ${RANGE} | wc -l | tr -d ' ')"
+          BAD=$(git log --format='%ae%n%ce' ${RANGE} | sort -u | grep -viE "${ALLOW}" || true)
+          if [ -n "${BAD}" ]; then
+            echo "::error::許可リスト外の author/committer が含まれています"
+            echo "${BAD}"
+            exit 1
+          fi
+          echo "✓ 署名は全て許可リスト内"
+
+      - name: 秘密/個人情報の混入検査（追跡ファイル全体）
+        run: |
+          set -euo pipefail
+          # .gitignore は機密ファイル名を並べるのが役目のため走査対象外
+          PAT='@(gmail|yahoo|icloud|outlook|hotmail)\.com|/Users/[A-Za-z]|wrangler-account\.json|BEGIN ([A-Z0-9]+ )*PRIVATE KEY'
+          if git grep -nE "${PAT}" -- . ':!.github' ':!.gitignore' ; then
+            echo "::error::個人メール／絶対パス／秘密鍵の混入疑い"
+            exit 1
+          fi
+          echo "✓ 混入なし"
+
+      - name: 配信しないファイルの検査（追跡ファイルの名前）
+        run: |
+          set -euo pipefail
+          # このリポに置くのは公開ページと計算に使うファイルだけ。文書・設定・鍵の類は名前で止める
+          NAMES='(^|/)(CLAUDE\.md|AGENTS\.md|HANDOFF[^/]*|README[^/]*|package(-lock)?\.json|mockup-[^/]*\.html|\.env[^/]*|[^/]*\.key|[^/]*\.pem|[^/]*\.secret|[^/]*\.md)$|^(docs|scripts|tests|\.claude)/'
+          HITS="$(git ls-files | grep -E "${NAMES}" || true)"
+          if [ -n "${HITS}" ]; then
+            echo "::error::配信リポに置かないファイルが追跡されています"
+            echo "${HITS}"
+            exit 1
+          fi
+          echo "✓ 該当なし（追跡 $(git ls-files | wc -l | tr -d ' ') 件）"
