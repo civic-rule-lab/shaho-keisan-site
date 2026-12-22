@@ -11,3 +11,8 @@ wrangler-account*.json
 cf.json
 .session/
 node_modules/
+
+# 内部文書は VCS 外（2026-12-22 追加）
+CLAUDE.md
+AGENTS.md
+.claude/
